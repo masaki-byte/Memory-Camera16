@@ -1,0 +1,430 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>カスタムデジカメアプリ</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+
+        body, html {
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #121212;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+        }
+
+        /* 全体レイアウト（デフォルト：縦画面） */
+        .app-container {
+            display: flex;
+            flex-direction: column;
+            width: 100%;
+            height: 100%;
+            height: 100dvh; /* iOS対策 */
+            padding: padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+        }
+
+        /* 写真・カメラ表示エリア（黒いフチを無くし、写真にフィットさせる） */
+        .viewfinder-wrapper {
+            flex: 1;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: #000;
+            position: relative;
+            overflow: hidden;
+        }
+
+        .media-container {
+            position: relative;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            /* 写真のサイズにぴったり合わせるためのコンテナ */
+            max-width: 100%;
+            max-height: 100%;
+            aspect-ratio: 4 / 3;
+        }
+
+        #camera-stream, #placeholder-img {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            transition: transform 0.1s ease-out;
+            transform-origin: center center;
+        }
+
+        /* トリミングUI（写真の4頂点上に配置） */
+        .crop-overlay {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            border: 2px dashed rgba(255, 255, 255, 0.6);
+            pointer-events: none;
+            box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.5); /* 枠の外側を暗く */
+        }
+
+        /* 4頂点の動かせる点 */
+        .crop-handle {
+            position: absolute;
+            width: 28px;
+            height: 28px;
+            background-color: #007AFF;
+            border: 3px solid #ffffff;
+            border-radius: 50%;
+            pointer-events: auto;
+            transform: translate(-50%, -50%);
+            cursor: pointer;
+            z-index: 10;
+        }
+        /* 初期位置：写真の4隅ぴったりに配置 */
+        #handle-tl { top: 0; left: 0; }
+        #handle-tr { top: 0; left: 100%; }
+        #handle-bl { top: 100%; left: 0; }
+        #handle-br { top: 100%; left: 100%; }
+
+        /* コントロールパネル（デフォルト：縦画面用ボトム配置） */
+        .controls-panel {
+            height: 220px;
+            background: #1e1e1e;
+            display: flex;
+            align-items: center;
+            justify-content: space-around;
+            padding: 20px;
+            border-top: 1px solid #333;
+            z-index: 20;
+        }
+
+        /* シャッターボタン */
+        .shutter-btn {
+            width: 76px;
+            height: 76px;
+            border-radius: 50%;
+            background-color: #ffffff;
+            border: 6px solid #555555;
+            cursor: pointer;
+            box-shadow: 0 4px 10px rgba(0,0,0,0.3);
+            transition: transform 0.1s;
+        }
+        .shutter-btn:active {
+            transform: scale(0.92);
+            background-color: #dddddd;
+        }
+
+        /* デジカメ風 ズームダイヤル */
+        .zoom-container {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .zoom-label {
+            color: #aaa;
+            font-size: 12px;
+            font-weight: bold;
+            font-family: monospace;
+        }
+
+        .zoom-dial-wrapper {
+            position: relative;
+            width: 80px;
+            height: 80px;
+        }
+
+        .zoom-dial {
+            width: 100%;
+            height: 100%;
+            border-radius: 50%;
+            background: conic-gradient(
+                #444 0deg 10deg, #222 10deg 20deg,
+                #444 20deg 30deg, #222 30deg 40deg,
+                #444 40deg 50deg, #222 50deg 60deg,
+                #444 60deg 70deg, #222 70deg 80deg,
+                #444 80deg 90deg, #222 90deg 100deg,
+                #444 100deg 110deg, #222 110deg 120deg,
+                #444 120deg 130deg, #222 130deg 140deg,
+                #444 140deg 150deg, #222 150deg 160deg,
+                #444 160deg 170deg, #222 170deg 180deg,
+                #444 180deg 190deg, #222 190deg 200deg,
+                #444 200deg 210deg, #222 210deg 220deg,
+                #444 220deg 230deg, #222 230deg 240deg,
+                #444 240deg 250deg, #222 250deg 260deg,
+                #444 260deg 270deg, #222 270deg 280deg,
+                #444 280deg 290deg, #222 290deg 300deg,
+                #444 300deg 310deg, #222 310deg 320deg,
+                #444 320deg 330deg, #222 330deg 340deg,
+                #444 340deg 350deg, #222 350deg 360deg
+            );
+            border: 4px solid #555;
+            box-shadow: inset 0 0 10px rgba(0,0,0,0.8), 0 4px 6px rgba(0,0,0,0.4);
+            cursor: grab;
+            touch-action: none;
+        }
+
+        /* ダイヤルのセンターマーカー */
+        .zoom-dial::after {
+            content: '';
+            position: absolute;
+            top: 6px;
+            left: 50%;
+            transform: translateX(-50%);
+            width: 4px;
+            height: 12px;
+            background-color: #FF3B30;
+            border-radius: 2px;
+        }
+
+        /* 横画面（Landscape）用のレイアウト調整 */
+        @media (orientation: landscape) {
+            .app-container {
+                flex-direction: row;
+            }
+
+            .viewfinder-wrapper {
+                flex: 1;
+                height: 100%;
+            }
+
+            .controls-panel {
+                width: 160px;
+                height: 100%;
+                flex-direction: column;
+                justify-content: space-around;
+                border-top: none;
+                border-left: 1px solid #333;
+                padding: 20px 10px;
+            }
+
+            .zoom-container {
+                flex-direction: column-reverse;
+            }
+        }
+    </style>
+</head>
+<body>
+
+<div class="app-container">
+    <div class="viewfinder-wrapper">
+        <div class="media-container" id="media-container">
+            <video id="camera-stream" autoplay playsinline muted style="display: none;"></video>
+            <img id="placeholder-img" src="https://images.unsplash.com/photo-1542291026-7eec264c27ff?w=800" alt="Sample">
+
+            <div class="crop-overlay"></div>
+            <div class="crop-handle" id="handle-tl"></div>
+            <div class="crop-handle" id="handle-tr"></div>
+            <div class="crop-handle" id="handle-bl"></div>
+            <div class="crop-handle" id="handle-br"></div>
+        </div>
+    </div>
+
+    <div class="controls-panel">
+        <div class="zoom-container">
+            <span class="zoom-label" id="zoom-display">1.0x</span>
+            <div class="zoom-dial-wrapper">
+                <div class="zoom-dial" id="zoom-dial"></div>
+            </div>
+        </div>
+
+        <button class="shutter-btn" id="shutter-btn" aria-label="シャッター"></button>
+    </div>
+</div>
+
+<script>
+    // 1. カメラデバイスの起動処理
+    const video = document.getElementById('camera-stream');
+    const placeholderImg = document.getElementById('placeholder-img');
+
+    navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false })
+        .then(stream => {
+            video.srcObject = stream;
+            video.style.display = 'block';
+            placeholderImg.style.display = 'none';
+        })
+        .catch(err => {
+            console.log("カメラにアクセスできませんでした。プレースホルダー画像を表示します。", err);
+        });
+
+    // 2. デジカメ風回転ズーム機能
+    const zoomDial = document.getElementById('zoom-dial');
+    const zoomDisplay = document.getElementById('zoom-display');
+    const mediaContainer = document.getElementById('media-container');
+
+    let isDragging = false;
+    let startAngle = 0;
+    let currentRotation = 0; // 現在の回転角度
+    let currentZoom = 1.0;   // 現在のズーム倍率
+    const maxZoom = 4.0;     // 最大ズーム倍率
+    const minZoom = 1.0;     // 最小ズーム倍率
+
+    // ダイヤルの中心座標を取得する関数
+    function getDialCenter() {
+        const rect = zoomDial.getBoundingClientRect();
+        return {
+            x: rect.left + rect.width / 2,
+            y: rect.top + rect.height / 2
+        };
+    }
+
+    // タッチ・マウスイベントから角度を計算
+    function getAngle(e) {
+        const center = getDialCenter();
+        const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+        const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+        return Math.atan2(clientY - center.y, clientX - center.x) * (180 / Math.PI);
+    }
+
+    function startRotate(e) {
+        isDragging = true;
+        startAngle = getAngle(e) - currentRotation;
+        document.body.style.cursor = 'grabbing';
+    }
+
+    function onRotate(e) {
+        if (!isDragging) return;
+        e.preventDefault();
+
+        const angle = getAngle(e);
+        let newRotation = angle - startAngle;
+
+        // 回転角度のスムーズな反映
+        currentRotation = newRotation;
+        zoomDial.style.transform = `rotate(${currentRotation}deg)`;
+
+        // 回転量を元にズーム値をマッピング (360度回転で最大ズームにする計算)
+        // 正負の回転に対応
+        const normalizedAngle = Math.abs(currentRotation) % 360;
+        let zoomFactor = minZoom + (normalizedAngle / 360) * (maxZoom - minZoom);
+        
+        currentZoom = Math.min(maxZoom, Math.max(minZoom, zoomFactor));
+        zoomDisplay.textContent = `${currentZoom.toFixed(1)}x`;
+
+        // 映像/画像をズーム（トリミング枠はそのまま、中身だけをズーム）
+        if (video.style.display !== 'none') {
+            video.style.transform = `scale(${currentZoom})`;
+        } else {
+            placeholderImg.style.transform = `scale(${currentZoom})`;
+        }
+    }
+
+    function stopRotate() {
+        isDragging = false;
+        document.body.style.cursor = 'default';
+    }
+
+    // ズームダイヤルのイベント登録
+    zoomDial.addEventListener('mousedown', startRotate);
+    window.addEventListener('mousemove', onRotate);
+    window.addEventListener('mouseup', stopRotate);
+
+    zoomDial.addEventListener('touchstart', startRotate, { passive: false });
+    window.addEventListener('touchmove', onRotate, { passive: false });
+    window.addEventListener('touchend', stopRotate);
+
+
+    // 3. 4頂点上のトリミングハンドルのドラッグ挙動
+    const handles = {
+        'handle-tl': document.getElementById('handle-tl'),
+        'handle-tr': document.getElementById('handle-tr'),
+        'handle-bl': document.getElementById('handle-bl'),
+        'handle-br': document.getElementById('handle-br')
+    };
+
+    let activeHandle = null;
+
+    Object.keys(handles).forEach(id => {
+        const handle = handles[id];
+        
+        const startDrag = (e) => {
+            activeHandle = id;
+            e.stopPropagation();
+        };
+
+        handle.addEventListener('mousedown', startDrag);
+        handle.addEventListener('touchstart', startDrag, { passive: true });
+    });
+
+    window.addEventListener('mousemove', (e) => {
+        if (!activeHandle) return;
+        moveHandle(e);
+    });
+
+    window.addEventListener('touchmove', (e) => {
+        if (!activeHandle) return;
+        moveHandle(e.touches[0]);
+    }, { passive: false });
+
+    window.addEventListener('mouseup', () => activeHandle = null);
+    window.addEventListener('touchend', () => activeHandle = null);
+
+    function moveHandle(e) {
+        const rect = mediaContainer.getBoundingClientRect();
+        
+        // コンテナ内でのマウス/タッチの相対位置（パーセンテージ）を算出
+        let x = ((e.clientX - rect.left) / rect.width) * 100;
+        let y = ((e.clientY - rect.top) / rect.height) * 100;
+
+        // 境界値制限（写真の外に出ないようにする）
+        x = Math.min(100, Math.max(0, x));
+        y = Math.min(100, Math.max(0, y));
+
+        const target = handles[activeHandle];
+
+        // 4つの頂点の動きを四角形として連動・追従させる処理
+        if (activeHandle === 'handle-tl') {
+            target.style.left = `${x}%`;
+            target.style.top = `${y}%`;
+            handles['handle-bl'].style.left = `${x}%`;
+            handles['handle-tr'].style.top = `${y}%`;
+        } else if (activeHandle === 'handle-tr') {
+            target.style.left = `${x}%`;
+            target.style.top = `${y}%`;
+            handles['handle-br'].style.left = `${x}%`;
+            handles['handle-tl'].style.top = `${y}%`;
+        } else if (activeHandle === 'handle-bl') {
+            target.style.left = `${x}%`;
+            target.style.top = `${y}%`;
+            handles['handle-tl'].style.left = `${x}%`;
+            handles['handle-br'].style.top = `${y}%`;
+        } else if (activeHandle === 'handle-br') {
+            target.style.left = `${x}%`;
+            target.style.top = `${y}%`;
+            handles['handle-tr'].style.left = `${x}%`;
+            handles['handle-bl'].style.top = `${y}%`;
+        }
+
+        updateCropOverlay();
+    }
+
+    // トリミング枠の点線表示をアップデート
+    function updateCropOverlay() {
+        const overlay = document.querySelector('.crop-overlay');
+        const tlX = parseFloat(handles['handle-tl'].style.left || 0);
+        const tlY = parseFloat(handles['handle-tl'].style.top || 0);
+        const brX = parseFloat(handles['handle-br'].style.left || 100);
+        const brY = parseFloat(handles['handle-br'].style.top || 100);
+
+        overlay.style.left = `${tlX}%`;
+        overlay.style.top = `${tlY}%`;
+        overlay.style.width = `${brX - tlX}%`;
+        overlay.style.height = `${brY - tlY}%`;
+    }
+
+    // シャッターボタンのアクション
+    document.getElementById('shutter-btn').addEventListener('click', () => {
+        // パシャリという音やエフェクトをここに記述可能
+        alert('パシャリ！写真を撮影しました。');
+    });
+</script>
+
+</body>
+</html>
